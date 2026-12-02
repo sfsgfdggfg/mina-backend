@@ -70,6 +70,7 @@ PERSISTENT_STATE_NAMESPACES = (
     "agency_incremental_learning",
     "agency_copy_mail_receipts",
     "inbound_auto_poll_state",
+    "inbound_supervisor_state",
     "inbound_sender_reviews",
     "air_rate_sources",
     "air_rate_source_by_entry",
@@ -110,6 +111,7 @@ BOUNDED_TECHNICAL_EVENT_ENTITY_TYPES = frozenset({
     "agency_learning_bootstrap",
     "agency_incremental_learning",
     "inbound_auto_poll_state",
+    "inbound_supervisor_state",
 })
 DEFAULT_TECHNICAL_EVENT_LIMIT = 10_000
 

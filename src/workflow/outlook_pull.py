@@ -216,6 +216,7 @@ def pull_controlled_outlook_inbox(
     agency_addresses=(),
     auto_poll_state_repository=None,
     interpret_attachments: bool = False,
+    inbound_supervisor=None,
     token_provider: Callable[
         [MicrosoftAuthConfig],
         str,
@@ -277,6 +278,7 @@ def pull_controlled_outlook_inbox(
         for rejection in rejections
     ]
     parser_unavailable = False
+    supervisor_inputs = []
 
     for mail in mails_to_process:
         try:
@@ -391,8 +393,23 @@ def pull_controlled_outlook_inbox(
             )
             auto_poll_state_repository.save(auto_poll_state)
 
+        if inbound_supervisor is not None:
+            supervisor_inputs.append((mail, result))
+
         if parser_unavailable:
             break
+
+    # Intake transactions and cursors complete before shadow review.
+    supervisor_status_counts = {}
+    if inbound_supervisor is not None:
+        if rejections:
+            supervisor_status_counts["unreviewable_provider_rejection"] = len(rejections)
+        for audit_mail, audit_result in supervisor_inputs:
+            try:
+                status = inbound_supervisor.review(audit_mail, audit_result)
+            except Exception:
+                status = "supervisor_storage_or_runtime_failure"
+            supervisor_status_counts[status] = supervisor_status_counts.get(status, 0) + 1
 
     proposal_count = sum(
         1
@@ -462,4 +479,5 @@ def pull_controlled_outlook_inbox(
         "automated_send_performed": False,
         "attachment_interpretation_requested": interpret_attachments,
         "results": summaries,
+        **({"supervisor_status_counts": supervisor_status_counts} if inbound_supervisor is not None else {}),
     }

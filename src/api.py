@@ -2814,6 +2814,7 @@ def _inbound_mailbox_poll_enabled() -> bool:
 def _safe_inbound_poll_summary(result: dict) -> dict:
     rows = list(result.get("results") or [])
     return {
+        **({"supervisor_status_counts": result["supervisor_status_counts"]} if "supervisor_status_counts" in result else {}),
         "provider": result.get("provider"),
         "mailbox_id": result.get("mailbox_id"),
         "fetched_message_count": int(result.get("fetched_message_count") or 0),
@@ -2853,7 +2854,12 @@ def _pull_active_mailbox_inbound_auto(limit: int) -> dict:
     authority = _mailbox_provider_authority()
     if authority == "outlook":
         config = MicrosoftAuthConfig.from_environment()
+        supervisor = None
+        if _agency_learning_env_flag("MINAI_INBOUND_SUPERVISOR_ENABLED", False):
+            from src.ai.inbound_supervisor import InboundShadowSupervisor
+            supervisor = InboundShadowSupervisor(pilot_store, mailbox_id=config.mailbox_id)
         return pull_controlled_outlook_inbox(
+            **({"inbound_supervisor": supervisor} if supervisor is not None else {}),
             config=config,
             limit=limit,
             shipment_parser=parse_email_with_ai,
@@ -2982,6 +2988,20 @@ def _stop_inbound_mailbox_poll_scheduler() -> None:
         thread.join(timeout=2.0)
 
 
+def _inbound_supervisor_report() -> dict:
+    enabled = _agency_learning_env_flag("MINAI_INBOUND_SUPERVISOR_ENABLED", False)
+    if not enabled or demo_mode_enabled():
+        return {"enabled": False, "mode": "shadow"}
+    try:
+        if _mailbox_provider_authority() != "outlook":
+            return {"enabled": True, "status": "unsupported_provider", "mode": "shadow"}
+        from src.ai.inbound_supervisor import InboundShadowSupervisor
+        config = MicrosoftAuthConfig.from_environment()
+        return {"enabled": True, **InboundShadowSupervisor(pilot_store, mailbox_id=config.mailbox_id).report()}
+    except Exception:
+        return {"enabled": True, "status": "report_unavailable", "mode": "shadow"}
+
+
 def _inbound_mailbox_poll_status() -> dict:
     try:
         poll_seconds, limit = _inbound_mailbox_poll_settings()
@@ -3002,6 +3022,7 @@ def _inbound_mailbox_poll_status() -> dict:
         ),
         "last_error": _inbound_mailbox_poll_last_error,
         "last_summary": _inbound_mailbox_poll_last_summary,
+        **({"supervisor": _inbound_supervisor_report()} if _agency_learning_env_flag("MINAI_INBOUND_SUPERVISOR_ENABLED", False) else {}),
     }
 
 

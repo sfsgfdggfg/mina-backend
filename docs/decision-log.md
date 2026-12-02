@@ -7861,3 +7861,14 @@ Inbound extraction preserves the source-authored cargo/product description in `c
 Service type is mode-aware. Road freight uses FTL/LTL; sea-container freight uses FCL/LCL. Strong explicit source evidence such as Door-to-Port, FCL/LCL, Flat Rack/Open Top equipment, or named-port wording may correct an AI/default road classification to sea. A sea-container request must not remain FTL merely because FTL is the historical road-pilot default. Ambiguous multi-mode wording remains unresolved rather than being collapsed to one mode.
 
 The production Barsan Adana–Zagreb request and NNG Enerji Yalova–Ecuador request are regression evidence for this decision. Barsan must retain `elektrostatik filtre` as the exact cargo description without inventing an Electronics category. NNG must retain `Gaz Türbini Paketi`, infer sea mode from Door-to-Port and FR/OT evidence, use FCL, and preserve Flat Rack/Open Top equipment evidence. Existing unconfirmed intake snapshots may be audit-refined in place; MINA numbers are not reallocated.
+
+## DEC-300 — Independent inbound quality supervision (shadow pilot)
+
+**Status:** Accepted for controlled pilot
+**Date:** 2026-12-02
+
+For new Outlook auto-poll messages, independently assess privacy-minimized source text using a separate structured AI invocation without showing the original intake decision. Compare evidence-backed intent, cargo, mode and service observations against intake results, including rejected or unassigned messages. Flag potential false positives, missed requests and inconsistent extraction; disagreement is advisory, not a verified business correction.
+
+Shadow supervision must not create, cancel, confirm or modify jobs or proposals, change routing, approve prices or send email. Existing intake commits/cursors precede supervision. Failures and budget/storage skips are distinguished from successful review. Store only bounded references, flags and seven-day counters with compact technical events; reserve attempted calls before AI invocation, at most 10 per poll and 100 per day, and suspend when storage is under pressure.
+
+Disabled by default via MINAI_INBOUND_SUPERVISOR_ENABLED. No historical backfill, attachment-body review, independent daily digest or autonomous remediation is authorized by this decision. Evaluate model reliability before granting any further authority.

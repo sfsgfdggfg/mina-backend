@@ -39,6 +39,9 @@ jobs:
       - name: Compile Python sources
         run: python -m compileall -q src ui main.py
 
+      - name: Independent inbound supervisor regression
+        run: python -m src.simulation.inbound_supervisor_regressions
+
       - name: Canonical pilot regression gate
         run: python -m src.simulation.pilot_regression_suite
 
