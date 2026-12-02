@@ -416,6 +416,38 @@ def evaluate_outlook_pull_regressions():
             inbound_processor=processor,
         )
 
+        audit_trace = []
+        def audit_processor(**kwargs):
+            mail = kwargs["mail"]
+            audit_trace.append(("intake", mail.external_message_id))
+            return {"result_type": "inbound_mail_manual_review_required",
+                    "ingestion_status": "blocked", "inbound_route": "manual_review",
+                    "extraction_proposal": None}
+        class FailingSupervisor:
+            def review(self, mail, result):
+                audit_trace.append(("audit", mail.external_message_id))
+                assert result["inbound_route"] == "manual_review"
+                raise RuntimeError("supervisor test failure")
+        audit_result = pull_controlled_outlook_inbox(
+            config=config, limit=2,
+            shipment_parser=lambda value: value,
+            proposal_repository=object(), operational_data_sources=object(),
+            token_provider=lambda value: SECRET_TOKEN,
+            graph_client_factory=rejection_factory,
+            inbound_processor=audit_processor, inbound_supervisor=FailingSupervisor(),
+        )
+        check(
+            audit_trace == [("intake", "valid-after-empty"), ("audit", "valid-after-empty")]
+            and audit_result["supervisor_status_counts"] == {
+                "unreviewable_provider_rejection": 1,
+                "supervisor_storage_or_runtime_failure": 1,
+            }
+            and audit_result["pull_status"] == "complete"
+            and audit_result["mailbox_write_performed"] is False
+            and audit_result["automated_send_performed"] is False,
+            "shadow audit sees rejected intake and never blocks normal pull on failure",
+        )
+
         rejection_results = [
             item
             for item in resilient["results"]

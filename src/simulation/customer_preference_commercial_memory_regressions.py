@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from src.core.customer_memory import enrich_shipment_with_customer_memory
 from src.core.customer_preference_learning import derive_customer_preference_learning
@@ -82,15 +83,17 @@ def evaluate_customer_preference_commercial_memory_regressions():
     check(policy.learned_defaults.get("default_pickup_city")=="Adana" and policy.accepted_quote_currency_advisory=="EUR","confirmed mature request default becomes runtime-eligible while accepted currency stays advisory")
     profile=customer_to_legacy_memory(customer)
     missing=Shipment(customer_name="ACME",transport_mode="road",pickup_country="Türkiye",delivery_country="Germany",delivery_city="Munich",commodity="Textile",equipment_type="Tenteli",cargo_ready_date="2026-09-20")
-    enriched=enrich_shipment_with_customer_memory(shipment=missing,sender_address="ops@acme.invalid",customer_profiles=[profile],learning_repository=facts)
-    check(enriched.matched and missing.pickup_city=="Adana" and city7.fact_id in enriched.preference_fact_ids_applied,"trusted customer identity may fill a missing field from a mature confirmed preference with provenance")
-    explicit=Shipment(customer_name="ACME",transport_mode="road",pickup_country="Türkiye",pickup_city="Mersin",delivery_country="Germany",delivery_city="Munich",commodity="Textile",equipment_type="Tenteli",cargo_ready_date="2026-09-20")
-    enrich_shipment_with_customer_memory(shipment=explicit,sender_address="ops@acme.invalid",customer_profiles=[profile],learning_repository=facts)
-    check(explicit.pickup_city=="Mersin","explicit current-request value always outranks learned customer preference")
-    master_profile=profile.model_copy(update={"default_pickup_city":"Istanbul"})
-    master_wins=Shipment(customer_name="ACME",transport_mode="road",pickup_country="Türkiye",delivery_country="Germany",delivery_city="Munich",commodity="Textile",equipment_type="Tenteli",cargo_ready_date="2026-09-20")
-    enrich_shipment_with_customer_memory(shipment=master_wins,sender_address="ops@acme.invalid",customer_profiles=[master_profile],learning_repository=facts)
-    check(master_wins.pickup_city=="Istanbul","explicit Customer Master default outranks confirmed learned preference")
+    # Keep the integration test on the same clock as its fixture evidence.
+    with patch("src.core.customer_preference_policy._utc", side_effect=lambda value: (value or NOW+timedelta(minutes=6)).astimezone(timezone.utc)):
+        enriched=enrich_shipment_with_customer_memory(shipment=missing,sender_address="ops@acme.invalid",customer_profiles=[profile],learning_repository=facts)
+        check(enriched.matched and missing.pickup_city=="Adana" and city7.fact_id in enriched.preference_fact_ids_applied,"trusted customer identity may fill a missing field from a mature confirmed preference with provenance")
+        explicit=Shipment(customer_name="ACME",transport_mode="road",pickup_country="Türkiye",pickup_city="Mersin",delivery_country="Germany",delivery_city="Munich",commodity="Textile",equipment_type="Tenteli",cargo_ready_date="2026-09-20")
+        enrich_shipment_with_customer_memory(shipment=explicit,sender_address="ops@acme.invalid",customer_profiles=[profile],learning_repository=facts)
+        check(explicit.pickup_city=="Mersin","explicit current-request value always outranks learned customer preference")
+        master_profile=profile.model_copy(update={"default_pickup_city":"Istanbul"})
+        master_wins=Shipment(customer_name="ACME",transport_mode="road",pickup_country="Türkiye",delivery_country="Germany",delivery_city="Munich",commodity="Textile",equipment_type="Tenteli",cargo_ready_date="2026-09-20")
+        enrich_shipment_with_customer_memory(shipment=master_wins,sender_address="ops@acme.invalid",customer_profiles=[master_profile],learning_repository=facts)
+        check(master_wins.pickup_city=="Istanbul","explicit Customer Master default outranks confirmed learned preference")
     keys={f.fact_key for f in facts.list_all()}
     check(not any(k in keys for k in {"preference.cargo_ready_date","preference.required_delivery_date","preference.adr_class","preference.gross_weight_kg"}),"safety-critical and shipment-specific facts are never derived as customer defaults")
     check(route_allowed("POST",f"/master-data/customers/{customer.customer_id}/derive-preferences") and route_allowed("GET",f"/master-data/customers/{customer.customer_id}/preference-policy"),"controlled pilot exposes reviewed customer preference derivation and read-only policy")
