@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -21,6 +21,8 @@ MAX_DAYS = 7
 MAX_SOURCE_CHARS = 16000
 DAILY_LIMIT = 100
 PER_POLL_LIMIT = 10
+MAX_DEFERRED = 1000
+MAX_INCIDENTS = 20
 
 
 class IndependentObservation(BaseModel):
@@ -113,6 +115,49 @@ def compare_observation(observation: IndependentObservation, source: str, result
     return sorted(set(flags))
 
 
+def _failure_policy(exc):
+    """Only allowlisted codes: never persist exception bodies or credentials."""
+    code = getattr(exc, "code", None)
+    status = getattr(exc, "status_code", None)
+    if code in ("credit_balance_exhausted", "insufficient_quota") or getattr(exc, "type", None) == "insufficient_quota":
+        return "api_quota_exhausted", 6 * 3600
+    if status in (401, 403):
+        return "api_access_denied", 6 * 3600
+    if status == 429:
+        return "api_rate_limited", 15 * 60
+    return "supervisor_runtime_failure", 15 * 60
+
+
+def _diagnosis(state, now):
+    """Evidence-based advisory, not an AI-generated or verified root cause."""
+    findings = [x for x in state.get("findings", []) if x.get("status") == "finding"]
+    counts = {}
+    for item in findings:
+        for flag in set(item.get("flags", [])):
+            counts[flag] = counts.get(flag, 0) + 1
+    suggestions = []
+    breaker = state.get("breaker") or {}
+    if breaker.get("reason"):
+        active = now.isoformat() < str(breaker.get("retry_at", ""))
+        reason = breaker["reason"]
+        action = {
+            "api_quota_exhausted": "Check API billing and restore available credits; verify one probe before resuming.",
+            "api_access_denied": "Check configured API access and model permissions.",
+            "api_rate_limited": "Wait for rate limit recovery; review request rate.",
+        }.get(reason, "Inspect safe error codes and verify the model/runtime.")
+        suggestions.append({"kind": reason, "status": "paused" if active else "probe_due", "recommendation": action})
+    if counts.get("possible_missed_customer_request"):
+        suggestions.append({"kind": "possible_missed_customer_request", "recommendation": "Compare source with route and intake history; add regression for request wording if confirmed."})
+    if counts.get("possible_false_positive_intake"):
+        suggestions.append({"kind": "possible_false_positive_intake", "recommendation": "Review request-versus-offer intent and source evidence before changing routing."})
+    if any(k.endswith("_discrepancy") for k in counts):
+        suggestions.append({"kind": "extraction_discrepancy", "recommendation": "Compare each disputed field with source and add a regression if confirmed."})
+    if any(k.endswith("_unsupported") for k in counts):
+        suggestions.append({"kind": "insufficient_evidence", "recommendation": "Check quotation grounding; do not apply unsupported AI observations."})
+    return {"finding_flag_counts": counts, "recommendations": suggestions,
+            "coverage": "rolling_window_only; skipped messages are not necessarily recoverable from inbox polling"}
+
+
 class InboundShadowSupervisor:
     """Bounded read-only business audit with durable per-day call reservations."""
     def __init__(self, store, *, mailbox_id=None, analyze=analyze_independently, now=None):
@@ -127,7 +172,10 @@ class InboundShadowSupervisor:
         if self.mailbox_hash and state.get("mailbox_hash") != self.mailbox_hash:
             state = {}
         return {"mode": "shadow", "days": state.get("days", {}),
-                "recent_findings": state.get("findings", []),
+                "recent_findings": [f for f in state.get("findings", []) if f.get("status") == "finding"],
+                "recent_incidents": state.get("incidents", []),
+                "circuit_breaker": state.get("breaker"),
+                "diagnosis": _diagnosis(state, self.now()),
                 "daily_call_limit": DAILY_LIMIT, "per_poll_call_limit": PER_POLL_LIMIT,
                 "storage": self.store.storage_status()}
 
@@ -162,11 +210,19 @@ class InboundShadowSupervisor:
         counts = dict(days.get(day, {}))
         days[day] = counts
         days = {d: days[d] for d in sorted(days)[-MAX_DAYS:]}
-        findings = list(state.get("findings", []))[-MAX_FINDINGS:]
-        report = {"mailbox_hash": mailbox_hash, "days": days, "findings": findings, "seen": seen}
+        findings = [f for f in state.get("findings", []) if f.get("status") == "finding"][-MAX_FINDINGS:]
+        incidents = list(state.get("incidents", []))[-MAX_INCIDENTS:]
+        breaker = dict(state.get("breaker") or {})
+        deferred = dict(state.get("deferred") or {})
+        if deferred.get("day") != day:
+            deferred = {"day": day, "keys": []}
+        report = {"mailbox_hash": mailbox_hash, "days": days, "findings": findings, "seen": seen,
+                  "incidents": incidents, "breaker": breaker, "deferred": deferred}
         flags: list[str] = []
         status = "reviewed"
-        if self.calls_this_poll >= PER_POLL_LIMIT or counts.get("ai_calls", 0) >= DAILY_LIMIT:
+        if breaker.get("retry_at", "") > now.isoformat():
+            status = "skipped_circuit_open"
+        elif self.calls_this_poll >= PER_POLL_LIMIT or counts.get("ai_calls", 0) >= DAILY_LIMIT:
             status = "skipped_budget"
         else:
             try:
@@ -188,12 +244,26 @@ class InboundShadowSupervisor:
                     observation = self.analyze(source)
                     flags = compare_observation(observation, source, result,
                                                 has_attachments=bool(_get(mail, "has_attachments")))
+                    report["breaker"] = {}
                     if flags:
                         status = "finding"
-                except Exception:
+                except Exception as exc:
                     status = "supervisor_unavailable"
+                    reason, seconds = _failure_policy(exc)
+                    report["breaker"] = {"reason": reason,
+                        "opened_at": now.isoformat(),
+                        "retry_at": (now + timedelta(seconds=seconds)).isoformat()}
+                    incidents.append({"at": now.isoformat(), "reason": reason,
+                        "retry_at": report["breaker"]["retry_at"]})
+                    report["incidents"] = incidents[-MAX_INCIDENTS:]
+        if status not in {"reviewed", "finding", "supervisor_unavailable"}:
+            key = fingerprint + ":" + status
+            keys = deferred.get("keys", [])
+            if key in keys or len(keys) >= MAX_DEFERRED:
+                return status
+            deferred["keys"] = keys + [key]
         counts[status] = counts.get(status, 0) + 1
-        if status != "reviewed":
+        if status == "finding":
             proposal = result.get("extraction_proposal")
             findings.append({"at": now.isoformat(), "message_id": external_id,
                              "message_hash": fingerprint, "status": status, "flags": flags,
