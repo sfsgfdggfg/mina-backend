@@ -7872,3 +7872,14 @@ For new Outlook auto-poll messages, independently assess privacy-minimized sourc
 Shadow supervision must not create, cancel, confirm or modify jobs or proposals, change routing, approve prices or send email. Existing intake commits/cursors precede supervision. Failures and budget/storage skips are distinguished from successful review. Store only bounded references, flags and seven-day counters with compact technical events; reserve attempted calls before AI invocation, at most 10 per poll and 100 per day, and suspend when storage is under pressure.
 
 Disabled by default via MINAI_INBOUND_SUPERVISOR_ENABLED. No historical backfill, attachment-body review, independent daily digest or autonomous remediation is authorized by this decision. Evaluate model reliability before granting any further authority.
+
+## DEC-301 — Supervisor availability incidents must not erase business findings
+
+**Status:** Accepted for controlled pilot
+**Date:** 2026-12-10
+
+A provider failure opens a durable mailbox-bound circuit breaker. Quota exhaustion and access denial pause model calls for six hours; rate limits and other failures pause for fifteen minutes. A successful subsequent probe clears the breaker. The daily and per-poll call budgets remain in force; failed calls count toward those budgets.
+
+Deduplicate deferred statuses by mail fingerprint, status and Istanbul day with a bounded ledger. Preserve actual disagreement findings separately from a bounded incident history; no exception body, secret, raw email or new outbound action is stored. Existing rolling counters remain intact. Old findings already displaced by technical failures cannot be recovered from aggregate events alone.
+
+Provide a read-only deterministic diagnostic summary mapping observed flag patterns and availability codes to review recommendations. These are hypotheses and remediation suggestions, not AI-confirmed causes or authorization to change production rules. No historical replay, automatic business corrections or increased call limits.

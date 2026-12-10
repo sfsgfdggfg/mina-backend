@@ -75,8 +75,35 @@ def evaluate():
     restarted = InboundShadowSupervisor(store, analyze=failing, now=now)
     assert restarted.review(mail(12), {}) == "supervisor_unavailable"
     assert store.state["days"]["2026-12-02"]["ai_calls"] == 11
+    assert restarted.review(mail(12), {}) == "skipped_circuit_open"
+    assert restarted.review(mail(13), {}) == "skipped_circuit_open"
+    n = len(store.events)
+    assert restarted.review(mail(13), {}) == "skipped_circuit_open"
+    assert len(store.events) == n
+    assert len(store.state["findings"]) == 10
+    assert store.state["breaker"]["reason"] == "supervisor_runtime_failure"
+    assert restarted.report()["diagnosis"]["recommendations"]
+    class QuotaError(Exception):
+        code = "credit_balance_exhausted"
+        status_code = 429
+    def no_credit(source):
+        raise QuotaError("secret details must never be persisted")
+    fresh = _Store()
+    q = InboundShadowSupervisor(fresh, analyze=no_credit, now=now)
+    assert q.review(mail(1), {}) == "supervisor_unavailable"
+    q = InboundShadowSupervisor(fresh, analyze=no_credit, now=now)
+    assert q.review(mail(2), {}) == "skipped_circuit_open"
+    assert fresh.state["days"]["2026-12-02"]["ai_calls"] == 1
+    assert fresh.state["breaker"]["reason"] == "api_quota_exhausted"
+    assert "secret details" not in str(fresh.state)
+    recovered = InboundShadowSupervisor(fresh, analyze=lambda _: request,
+        now=lambda: datetime(2026, 12, 2, 7, tzinfo=timezone.utc))
+    assert recovered.review(mail(1), {}) == "finding"
+    assert not fresh.state["breaker"]
+    assert fresh.state["days"]["2026-12-02"]["ai_calls"] == 2
+    store.state["breaker"] = {}
     store.state["days"]["2026-12-02"]["ai_calls"] = 100
-    assert restarted.review(mail(13), {}) == "skipped_budget"
+    assert restarted.review(mail(14), {}) == "skipped_budget"
     with TemporaryDirectory() as tmp:
         db = SQLitePilotStore(Path(tmp) / "audit.sqlite3", technical_event_limit=3)
         db.storage_status = lambda: {"pressure": False}
